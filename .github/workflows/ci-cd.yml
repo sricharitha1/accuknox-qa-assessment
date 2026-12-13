@@ -1,0 +1,103 @@
+name: Wisecow CI-CD
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wisecow-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-build-publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python unit and TLS tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Build container
+        run: docker build --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" -t wisecow:local .
+      - name: Create ephemeral Kubernetes cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: wisecow-ci
+      - name: Deploy and test real container with TLS
+        shell: bash
+        run: |
+          set -euo pipefail
+          kind load docker-image wisecow:local --name wisecow-ci
+          bash scripts/create_tls.sh
+          kubectl create namespace wisecow
+          kubectl -n wisecow create secret tls wisecow-tls --cert=.tls/tls.crt --key=.tls/tls.key
+          bash scripts/deploy.sh wisecow:local
+          kubectl -n wisecow get pods,svc
+          kubectl -n wisecow port-forward svc/wisecow 8443:443 > /tmp/wisecow-port-forward.log 2>&1 &
+          pf=$!
+          trap 'kill "$pf" 2>/dev/null || true' EXIT
+          bash scripts/smoke_test.sh https://localhost:8443 .tls/tls.crt
+          python3 scripts/app_health.py https://localhost:8443/ --ca .tls/tls.crt --count 3 --interval 1
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl -n wisecow get pods,svc,events || true
+          kubectl -n wisecow describe deployment wisecow || true
+          kubectl -n wisecow logs -l app=wisecow --all-containers=true --tail=100 || true
+          cat /tmp/wisecow-port-forward.log || true
+      - name: Publish tested image to GHCR
+        id: publish
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tag="$repo:$GITHUB_SHA"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag wisecow:local "$tag"
+          docker push "$tag" | tee /tmp/push-output.txt
+          digest=$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' /tmp/push-output.txt | tail -1)
+          test -n "$digest"
+          echo "image=$repo@$digest" >> "$GITHUB_OUTPUT"
+          docker logout ghcr.io
+
+  deploy:
+    # Explicit opt-in after persistent cluster and credentials are configured.
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.ENABLE_CD == 'true'
+    needs: test-build-publish
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-kubectl@v4
+      - name: Configure restricted cluster credentials
+        shell: bash
+        env:
+          KUBE_CONFIG_B64: ${{ secrets.KUBE_CONFIG_B64 }}
+        run: |
+          set -euo pipefail
+          test -n "$KUBE_CONFIG_B64" || { echo 'Missing KUBE_CONFIG_B64'; exit 1; }
+          umask 077
+          printf '%s' "$KUBE_CONFIG_B64" | base64 --decode > "$RUNNER_TEMP/wisecow-kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/wisecow-kubeconfig" >> "$GITHUB_ENV"
+      - name: Roll out tested image digest
+        shell: bash
+        env:
+          IMAGE: ${{ needs.test-build-publish.outputs.image }}
+        run: |
+          set -euo pipefail
+          bash scripts/deploy.sh "$IMAGE" wisecow
+          kubectl -n wisecow get pods,svc
+      - name: Remove cluster credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/wisecow-kubeconfig"

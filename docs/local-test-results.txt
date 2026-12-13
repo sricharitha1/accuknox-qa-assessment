@@ -1,0 +1,30 @@
+test_connection_error (test_health.TestHTTP.test_connection_error) ... ok
+test_failures (test_health.TestHTTP.test_failures) ... ok
+test_success (test_health.TestHTTP.test_success) ... ok
+test_timeout (test_health.TestHTTP.test_timeout) ... ok
+test_cpu (test_health.TestSystem.test_cpu) ... ok
+test_cpu_guest_not_double_counted (test_health.TestSystem.test_cpu_guest_not_double_counted) ... ok
+test_invalid_cpu (test_health.TestSystem.test_invalid_cpu) ... ok
+test_memory (test_health.TestSystem.test_memory) ... ok
+test_processes (test_health.TestSystem.test_processes) ... ok
+test_threshold (test_health.TestSystem.test_threshold) ... ok
+test_render_escapes_html (test_health.TestWisecow.test_render_escapes_html) ... ok
+test_tls_and_health (test_health.TestWisecow.test_tls_and_health) ... 127.0.0.1 - - [13/Dec/2026 15:28:55] "GET / HTTP/1.1" 200 -
+127.0.0.1 - - [13/Dec/2026 15:28:55] "GET /healthz HTTP/1.1" 200 -
+127.0.0.1 - - [13/Dec/2026 15:28:55] "GET /readyz HTTP/1.1" 200 -
+127.0.0.1 - - [13/Dec/2026 15:28:55] "GET /missing HTTP/1.1" 404 -
+127.0.0.1 - - [13/Dec/2026 15:28:55] "GET /readyz HTTP/1.1" 503 -
+ok
+
+----------------------------------------------------------------------
+Ran 12 tests in 1.343s
+
+OK
+
+Additional checks performed in the preparation environment:
+- Kubernetes Deployment, Service and GitHub Actions configuration parsed as YAML successfully (syntax only).
+- All Bash scripts passed bash -n.
+- Linux system_health.py completed with exit 0 using permissive thresholds.
+- Linux system_health.py completed with exit 1 when --processes 0 deliberately triggered a threshold alert.
+- TLS generator created a certificate whose subject alternative name matched localhost (openssl x509 -checkhost).
+- Docker image build, actual Kubernetes integration, GHCR push, and persistent CD: not run locally (Docker and kubectl unavailable). The workflow executes the integration checks when run on GitHub.
